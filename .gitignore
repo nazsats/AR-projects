@@ -27,8 +27,12 @@ wheels/
 .installed.cfg
 *.egg
 
-# MediaPipe Models (Optional: usually we don't commit large models, but for this standalone project it might be easier)
-# hand_landmarker.task
+# MediaPipe Models - fetched by tools/download_models.py.
+# hand_landmarker.task is committed so the repo clones and runs as-is.
+face_landmarker.task
+
+# Saved artwork and screenshots
+captures/
 
 # IDEs
 .vscode/
