@@ -32,24 +32,34 @@ LABELS = {
 }
 
 
-def classify(hand: Hand) -> Gesture:
-    thumb, index, middle, ring, pinky = hand.fingers
+THUMB, INDEX, MIDDLE, RING, PINKY = range(5)
 
-    # Pinch wins over everything: during a pinch the index curls toward the
-    # thumb, which would otherwise read as a fist. The reach test is what keeps
-    # a real fist - where the thumb and index tips also touch - out of here.
-    # Requiring the other three fingers to be down keeps this as a deliberate
-    # two-finger pose, and leaves thumb-to-index contact free to mean "tap"
-    # while the cursor pose (index + middle) is held.
+
+def classify(hand: Hand) -> Gesture:
+    index = hand.extended(INDEX)
+    ring = hand.extended(RING)
+    pinky = hand.extended(PINKY)
+    # The middle finger decides between drawing and selecting, so it has to
+    # clear a higher bar than "not quite curled" before it flips the mode.
+    middle_strong = hand.extended(MIDDLE, strong=True)
+    middle_any = hand.extended(MIDDLE)
+
+    # Pinch has to be tested first, because during a pinch the index curls
+    # toward the thumb and would otherwise read as a fist. But the tests below
+    # are all satisfied by ordinary pointing too, so the thumb must be clearly
+    # extended toward the index as well: a pointing hand with the thumb tucked
+    # in is the single most common way to hold this pose, and reading that as a
+    # pinch stops your stroke dead and starts resizing the brush instead.
     if (hand.pinch < config.PINCH_CLICK
             and hand.reach > config.PINCH_MIN_REACH
-            and not (middle or ring or pinky)):
+            and hand.extended(THUMB)
+            and not (middle_any or ring or pinky)):
         return Gesture.PINCH
 
-    if index and middle and not ring and not pinky:
+    if index and middle_strong and not ring and not pinky:
         return Gesture.CURSOR
 
-    if index and not middle:
+    if index and not middle_strong:
         return Gesture.DRAW
 
     if hand.up_count >= 4:
@@ -86,7 +96,11 @@ class GestureStabiliser:
             self._candidate[tid] = raw
             self._count[tid] = 1
 
-        if self._count[tid] >= self.stable_frames:
+        # Leaving a stroke costs more evidence than entering one. A single
+        # bad frame in the middle of a line should not end the line.
+        need = (config.GESTURE_DRAW_EXIT_FRAMES if current == Gesture.DRAW
+                else self.stable_frames)
+        if self._count[tid] >= need:
             self._current[tid] = raw
             self._count[tid] = 0
             return raw

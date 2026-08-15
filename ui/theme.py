@@ -230,22 +230,34 @@ def text_size(s: str, scale: float = 0.55, thickness: int = 1,
 
 def bloom(frame: np.ndarray, layer: np.ndarray,
           strength: float = config.BLOOM_STRENGTH,
-          scale: int = config.BLOOM_SCALE) -> np.ndarray:
+          scale: int = config.BLOOM_SCALE, box=None) -> np.ndarray:
     """Add `layer` to `frame` with a soft halo around its bright parts.
 
-    Two full-frame passes, both writing in place. The obvious formulation -
-    `add(frame, addWeighted(halo, s, layer, 1))` - needs a third pass and an
-    extra 2.7 MB temporary every frame. Callers are expected to know whether
-    the layer has anything on it; testing that here costs a full scan.
+    `box` restricts the work to the region the layer actually occupies. The
+    glow only ever covers the hands, so blooming the whole frame spends most
+    of its time adding zero to zero. Callers are expected to know whether the
+    layer has anything on it at all; testing that here costs a full scan.
     """
-    h, w = layer.shape[:2]
-    small = cv2.resize(layer, (max(1, w // scale), max(1, h // scale)),
+    if box is None:
+        x0, y0 = 0, 0
+        y1, x1 = layer.shape[:2]
+    else:
+        x0, y0, x1, y1 = (int(v) for v in box)
+    if x1 - x0 < 4 or y1 - y0 < 4:
+        return frame
+
+    sub_frame = frame[y0:y1, x0:x1]
+    sub_glow = layer[y0:y1, x0:x1]
+    h, w = sub_glow.shape[:2]
+
+    small = cv2.resize(sub_glow, (max(1, w // scale), max(1, h // scale)),
                        interpolation=cv2.INTER_AREA)
     cv2.GaussianBlur(small, (0, 0), 5, dst=small)
     halo = cv2.resize(small, (w, h), interpolation=cv2.INTER_LINEAR)
 
-    cv2.add(frame, layer, dst=frame)
-    cv2.addWeighted(frame, 1.0, halo, strength, 0.0, dst=frame)
+    out = cv2.add(sub_frame, sub_glow)
+    cv2.addWeighted(out, 1.0, halo, strength, 0.0, dst=out)
+    frame[y0:y1, x0:x1] = out
     return frame
 
 

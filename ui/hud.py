@@ -24,6 +24,7 @@ HELP_ROWS = [
     ("P", "Pressure    K  Hand overlay"),
     ("S", "Save    Z  Undo    C  Clear    E  Eraser"),
     ("[  ]", "Brush size    Tab  Fullscreen"),
+    ("D", "Pipeline diagnostics"),
     ("H", "Toggle this help    Q / Esc  Quit"),
 ]
 
@@ -187,6 +188,41 @@ def draw_transform(frame: np.ndarray, a, b, scale: float, degrees: float) -> Non
     theme.glass(frame, (mid[0] - tw // 2 - 16, mid[1] - th - 20, tw + 32, th + 22),
                 radius=(th + 22) // 2, border=config.ACCENT, border_alpha=0.5)
     theme.text(frame, label, (mid[0], mid[1] - 6), 0.5, config.TEXT, 1, center=True)
+
+
+def draw_diagnostics(frame: np.ndarray, stats: dict) -> None:
+    """Where the frame time is actually going. Toggle with D.
+
+    Worth having permanently: a stuttering overlay can be the renderer, the
+    tracker, or the camera handing over frames at a quarter of its rated
+    speed, and those look identical from the outside.
+    """
+    rows = [
+        ("camera", f"{stats.get('camera_fps', 0):.1f} fps",
+         stats.get("camera_fps", 0) >= 24),
+        ("backend", str(stats.get("backend", "?")), True),
+        ("tracking", f"{stats.get('track_fps', 0):.1f} fps  "
+                     f"{stats.get('track_ms', 0):.0f} ms",
+         stats.get("track_fps", 0) >= 20),
+        ("render", f"{stats.get('render_ms', 0):.1f} ms",
+         stats.get("render_ms", 99) <= 33),
+        ("displayed", f"{stats.get('fps', 0):.1f} fps",
+         stats.get("fps", 0) >= 24),
+    ]
+
+    w, h = 300, 40 + len(rows) * 26
+    x = frame.shape[1] - w - config.DOCK_MARGIN
+    y = config.DOCK_TOP
+    theme.glass(frame, (x, y, w, h), radius=16)
+    theme.text(frame, "PIPELINE", (x + 18, y + 26), 0.46, config.TEXT, 1)
+
+    row_y = y + 52
+    for label, value, ok in rows:
+        theme.text(frame, label, (x + 18, row_y), 0.42, config.TEXT_DIM, 1,
+                   theme.FONT_ALT)
+        theme.text(frame, value, (x + 120, row_y), 0.42,
+                   config.OK if ok else config.DANGER, 1, theme.FONT_ALT)
+        row_y += 26
 
 
 def draw_help(frame: np.ndarray) -> None:

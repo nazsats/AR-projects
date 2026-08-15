@@ -47,7 +47,9 @@ class ARPaintApp:
         self.pressure = config.PRESSURE
         self.show_skeleton = True
         self.show_help = False
+        self.show_debug = False
         self.fullscreen = False
+        self._render_ms = 0.0
         self._sym_index = 0
 
         self._sizing: dict[int, bool] = {}      # track id -> pinch-resizing
@@ -57,6 +59,8 @@ class ARPaintApp:
         self._tapping: dict[int, bool] = {}
         self._draw_filter: dict[int, OneEuroFilter] = {}
         self._settle: dict[int, int] = {}
+        self._grace: dict[int, int] = {}
+        self._glow_box: tuple | None = None
         self._transform: tuple | None = None
         self._transform_hud: tuple | None = None
 
@@ -111,6 +115,13 @@ class ARPaintApp:
 
     def run(self) -> None:
         self.camera.start()
+        print(f"Camera: {self.camera.backend} backend, "
+              f"{self.camera.measured_fps:.1f} fps at "
+              f"{self.camera.width}x{self.camera.height}")
+        if self.camera.measured_fps < config.CAMERA_GOOD_FPS:
+            print("  Warning: that is well under 30 fps. The overlay can only "
+                  "be as smooth as the camera.\n"
+                  "  Try a lower WIDTH/HEIGHT in config.py.")
         self.worker = TrackingWorker(self.camera, self.hands).start()
 
         cv2.namedWindow(WINDOW, cv2.WINDOW_NORMAL)
@@ -138,7 +149,10 @@ class ARPaintApp:
                 self._forget_missing(hands)
                 self._interact(hands, gestures, dt)
 
+                started = time.perf_counter()
                 out = self._render(frame, hands, gestures)
+                self._render_ms += ((time.perf_counter() - started) * 1000.0
+                                    - self._render_ms) * 0.1
                 cv2.imshow(WINDOW, out)
 
                 if not self._handle_key(cv2.waitKey(1) & 0xFF, out):
@@ -150,10 +164,21 @@ class ARPaintApp:
 
     def _forget_missing(self, hands) -> None:
         live = {h.tid for h in hands}
+        for tid in live:
+            self._grace.pop(tid, None)
+
         stale = (set(self._sizing) | set(self._fist_hold) | set(self._prev_tip)
                  | set(self._width) | set(self._tapping)
                  | set(self._draw_filter) | set(self._settle)) - live
         for tid in stale:
+            # Tracking drops a frame now and then, especially through fast
+            # movement. Ending the stroke on the first missed frame chops
+            # lines in half; wait a few frames to see if the hand comes back.
+            held = self._grace.get(tid, 0) + 1
+            if held <= config.STROKE_GRACE_FRAMES:
+                self._grace[tid] = held
+                continue
+            self._grace.pop(tid, None)
             self._sizing.pop(tid, None)
             self._fist_hold.pop(tid, None)
             self._prev_tip.pop(tid, None)
@@ -185,7 +210,8 @@ class ARPaintApp:
         _, _, middle, ring, pinky = hand.fingers
         return (not (middle or ring or pinky)
                 and hand.pinch < config.PINCH_CLICK
-                and hand.reach > config.PINCH_MIN_REACH)
+                and hand.reach > config.PINCH_MIN_REACH
+                and hand.fingers[0])   # thumb out: pointing is not grabbing
 
     def _update_transform(self, hands) -> bool:
         """Grab the artwork with both hands to move, scale and rotate it."""
@@ -231,7 +257,8 @@ class ARPaintApp:
             if not others_down or hand.pinch > config.PINCH_FAR * 1.1:
                 self._sizing[tid] = False
         elif (others_down and hand.pinch < config.PINCH_CLICK
-                and hand.reach > config.PINCH_MIN_REACH):
+                and hand.reach > config.PINCH_MIN_REACH
+                and hand.fingers[0]):   # same guard as classify(): thumb out
             self._sizing[tid] = True
 
         if self._sizing.get(tid):
@@ -277,6 +304,13 @@ class ARPaintApp:
             if settled < config.STROKE_SETTLE_FRAMES:
                 self._settle[tid] = settled + 1
                 return
+
+            # A tracking glitch can teleport the fingertip. Continuing the
+            # stroke through that draws a streak across the artwork, so treat
+            # an impossible jump as the start of a new stroke instead.
+            last = self.canvas.last_point(tid)
+            if last is not None and float(np.linalg.norm(point - last)) > config.MAX_STROKE_JUMP:
+                self._lift(tid)
 
             width = self._stroke_width(hand, tid, prev_tip, dt)
             if self.erasing:
@@ -416,10 +450,16 @@ class ARPaintApp:
             glow = self._glow
             if glow is None or glow.shape != frame.shape:
                 glow = self._glow = np.zeros_like(frame)
+            elif self._glow_box is not None:
+                # Only the region drawn last frame can be dirty.
+                gx0, gy0, gx1, gy1 = self._glow_box
+                glow[gy0:gy1, gx0:gx1] = 0
             else:
                 glow[:] = 0
+
             self.skeleton.draw(glow, hands, gestures)
-            frame = theme.bloom(frame, glow)
+            self._glow_box = self._glow_region(hands)
+            frame = theme.bloom(frame, glow, box=self._glow_box)
 
         state = {
             "color": self.color,
@@ -446,9 +486,43 @@ class ARPaintApp:
                         pressure=self.pressure, focus=self.skeleton.focus)
         self.toast.draw(frame, config.HEIGHT - 190)
 
+        if self.show_debug:
+            hud.draw_diagnostics(frame, {
+                "camera_fps": self.camera.rate,
+                "backend": f"{self.camera.backend} {self.camera.measured_fps:.0f}fps",
+                "track_fps": self.worker.rate if self.worker else 0.0,
+                "track_ms": self.worker.track_ms if self.worker else 0.0,
+                "render_ms": self._render_ms,
+                "fps": self._fps,
+            })
         if self.show_help:
             hud.draw_help(frame)
         return frame
+
+    def _glow_region(self, hands) -> tuple:
+        """Bounding box of everything the skeleton just drew, padded.
+
+        Computed after drawing so it includes the motion trails, which reach
+        well beyond the hand itself when you move quickly.
+        """
+        xs0 = ys0 = float("inf")
+        xs1 = ys1 = float("-inf")
+        for hand in hands:
+            p = hand.pts
+            xs0 = min(xs0, float(p[:, 0].min()))
+            ys0 = min(ys0, float(p[:, 1].min()))
+            xs1 = max(xs1, float(p[:, 0].max()))
+            ys1 = max(ys1, float(p[:, 1].max()))
+
+        trail = self.skeleton.trail_bounds()
+        if trail is not None:
+            xs0, ys0 = min(xs0, trail[0]), min(ys0, trail[1])
+            xs1, ys1 = max(xs1, trail[2]), max(ys1, trail[3])
+
+        pad = 80
+        return (max(0, int(xs0) - pad), max(0, int(ys0) - pad),
+                min(config.WIDTH, int(xs1) + pad),
+                min(config.HEIGHT, int(ys1) + pad))
 
     def _render_hand_ui(self, frame, hands, gestures: dict) -> None:
         for hand in hands:
@@ -514,6 +588,8 @@ class ARPaintApp:
             self._toggle_focus()
         elif ch in "gG":
             self._toggle_smoothing()
+        elif ch in "dD":
+            self.show_debug = not self.show_debug
         elif ch in "sS":
             self._save(frame)
         elif ch == "\t":

@@ -45,6 +45,15 @@ class SkeletonRenderer:
     def reset(self) -> None:
         self._trails.clear()
 
+    def trail_bounds(self):
+        """(x0, y0, x1, y1) covering every live trail, or None."""
+        pts = [p for trail in self._trails.values() for p in trail]
+        if not pts:
+            return None
+        a = np.asarray(pts, dtype=np.float32)
+        return (float(a[:, 0].min()), float(a[:, 1].min()),
+                float(a[:, 0].max()), float(a[:, 1].max()))
+
     def draw(self, layer: np.ndarray, hands, gestures: dict) -> None:
         now = time.perf_counter()
         dt = min(0.1, now - self._last_t)

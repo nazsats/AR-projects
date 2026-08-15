@@ -9,6 +9,15 @@ import math
 # ---------------------------------------------------------------- capture ---
 CAM_INDEX = 0
 WIDTH, HEIGHT = 1280, 720
+CAMERA_FPS = 30
+
+# "auto" opens the camera through every backend the platform offers, measures
+# what each actually delivers and keeps the fastest. This is worth the ~0.5s at
+# startup: on Windows the same camera can run at 30 FPS through Media
+# Foundation and 8 FPS through DirectShow, and which one wins varies by device.
+# Force one with "msmf", "dshow" or "any" if you already know.
+CAMERA_BACKEND = "auto"
+CAMERA_GOOD_FPS = 24.0   # a backend this fast is accepted without trying others
 
 # Inference runs on a downscaled frame; landmarks are normalised so they map
 # straight back onto the full-resolution frame.
@@ -18,25 +27,36 @@ INFER_WIDTH, INFER_HEIGHT = 640, 360
 HAND_MODEL = "hand_landmarker.task"
 
 MAX_HANDS = 2
-HAND_DET_CONF = 0.6
+# Lower detection confidence re-acquires the hand faster after motion blur,
+# which is exactly when a stroke is most likely to break.
+HAND_DET_CONF = 0.5
 HAND_PRESENCE_CONF = 0.5
 HAND_TRACK_CONF = 0.5
 
 # ------------------------------------------------------------- smoothing ----
 # One Euro filter. Lower min_cutoff = steadier when the hand is still,
 # higher beta = less lag when the hand moves fast.
-FILTER_MIN_CUTOFF = 1.1
-FILTER_BETA = 0.018
+FILTER_MIN_CUTOFF = 1.4
+FILTER_BETA = 0.045
 FILTER_D_CUTOFF = 1.0
 
 # A gesture must be seen this many frames in a row before it takes effect.
-GESTURE_STABLE_FRAMES = 2
+# Entering is deliberately cheap and leaving a stroke is deliberately dear:
+# a dropped frame mid-line should not chop the line in half.
+GESTURE_STABLE_FRAMES = 1
+GESTURE_DRAW_EXIT_FRAMES = 4
+
+# How strongly a finger must be extended. The gap between these two is a dead
+# zone: a half-curled middle finger sits in it and cannot flicker the gesture
+# between "draw" and "select" from frame to frame.
+FINGER_UP_MARGIN = 0.04
+FINGER_STRONG_MARGIN = 0.14
 
 # The painting fingertip gets its own, calmer filter than the one driving the
 # overlay. A drawn line is permanent, so it is worth trading a little extra
 # latency for a steadier hand; the skeleton wants the opposite trade.
-DRAW_MIN_CUTOFF = 0.55
-DRAW_BETA = 0.010
+DRAW_MIN_CUTOFF = 1.7
+DRAW_BETA = 0.050
 DRAW_D_CUTOFF = 1.0
 
 # ---------------------------------------------------------------- stroke ----
@@ -44,7 +64,9 @@ SMOOTH_STROKES = True     # fit curves through the samples instead of corners
 MIN_SAMPLE_DIST = 1.6     # px the fingertip must move before a point is added
 CURVE_STEP = 4.0          # px between samples along a fitted curve
 CURVE_MAX_STEPS = 14      # cap, so a fast flick cannot flood the renderer
-STROKE_SETTLE_FRAMES = 2  # frames ignored at stroke start while the pose settles
+STROKE_SETTLE_FRAMES = 1  # frames ignored at stroke start while the pose settles
+STROKE_GRACE_FRAMES = 4   # frames a stroke survives while tracking is lost
+MAX_STROKE_JUMP = 170.0   # px; a bigger jump starts a new stroke, not a streak
 
 # ---------------------------------------------------------------- brush -----
 BRUSH_MIN, BRUSH_MAX = 4, 72

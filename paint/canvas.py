@@ -78,6 +78,10 @@ class Canvas:
     def drawing(self) -> bool:
         return bool(self._last)
 
+    def last_point(self, tid: int):
+        """Where this hand's stroke currently ends, or None if it isn't drawing."""
+        return self._last.get(tid)
+
     # -- history -----------------------------------------------------------
 
     def _snapshot(self) -> tuple:

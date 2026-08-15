@@ -58,9 +58,15 @@ class Hand:
     raw: np.ndarray               # (21, 2) float32, unsmoothed
     depth: np.ndarray             # (21,) relative z, negative = closer to camera
     fingers: tuple                # 5 bools: thumb, index, middle, ring, pinky
+    extension: np.ndarray         # (5,) how far each finger is extended
     palm_size: float              # px, wrist -> middle knuckle
     pinch: float                  # thumb-index distance / palm size
     score: float
+
+    def extended(self, finger: int, strong: bool = False) -> bool:
+        margin = (config.FINGER_STRONG_MARGIN if strong
+                  else config.FINGER_UP_MARGIN)
+        return bool(self.extension[finger] > margin)
 
     @property
     def index_tip(self) -> np.ndarray:
@@ -150,14 +156,14 @@ class HandTracker:
 
                 detections.append((pts, depth, label, score))
 
-        return self._assign(detections, timestamp_ms / 1000.0)
+        return self._assign(detections, timestamp_ms / 1000.0, out_w)
 
     def reset(self) -> None:
         self._tracks.clear()
 
     # -- track bookkeeping -------------------------------------------------
 
-    def _assign(self, detections, t: float) -> list[Hand]:
+    def _assign(self, detections, t: float, out_w: int) -> list[Hand]:
         """Greedily match detections to existing tracks by wrist proximity."""
         unmatched = list(range(len(detections)))
         pairs: list[tuple[int, int]] = []  # (tid, detection index)
@@ -201,7 +207,8 @@ class HandTracker:
             track.last_wrist = smooth[WRIST].copy()
 
             palm = float(np.linalg.norm(smooth[MIDDLE_MCP] - smooth[WRIST])) or 1.0
-            pinch = float(np.linalg.norm(smooth[THUMB_TIP] - smooth[INDEX_TIP])) / palm
+            pinch = _pinch_distance(smooth, depth, out_w) / palm
+            ext = _extensions(smooth)
 
             hands.append(Hand(
                 tid=tid,
@@ -209,7 +216,8 @@ class HandTracker:
                 pts=smooth,
                 raw=raw,
                 depth=depth,
-                fingers=_fingers_up(smooth),
+                fingers=tuple(bool(v > config.FINGER_UP_MARGIN) for v in ext),
+                extension=ext,
                 palm_size=palm,
                 pinch=pinch,
                 score=score,
@@ -231,23 +239,45 @@ class HandTracker:
         self.detector.close()
 
 
-def _fingers_up(pts: np.ndarray) -> tuple:
-    """Which fingers are extended, independent of hand rotation.
+def _pinch_distance(pts: np.ndarray, depth: np.ndarray, width: int) -> float:
+    """Thumb-to-index distance in pixels, including depth.
 
-    A curled finger folds its tip back toward the wrist, so "tip is further
-    from the wrist than the middle joint" holds at any hand angle. The thumb
-    folds sideways instead, so it is measured against the pinky knuckle.
+    Measured flat on the image, a hand tilted toward the camera can put the
+    thumb visually on top of the index while the two are nowhere near
+    touching - which reads as a pinch and interrupts whatever you were doing.
+    MediaPipe's z is roughly in the same units as x, so scaling it by the
+    frame width puts it back on the same footing as the pixel coordinates.
+    """
+    dxy = pts[THUMB_TIP] - pts[INDEX_TIP]
+    dz = float(depth[THUMB_TIP] - depth[INDEX_TIP]) * width
+    return float(np.sqrt(dxy[0] ** 2 + dxy[1] ** 2 + dz ** 2))
+
+
+def _extensions(pts: np.ndarray) -> np.ndarray:
+    """How far each finger is extended, in palm widths. Negative = curled.
+
+    A curled finger folds its tip back toward the wrist, so "how much further
+    from the wrist is the tip than the middle joint" holds at any hand angle.
+    The thumb folds sideways instead, so it is measured against the pinky
+    knuckle.
+
+    This is deliberately a continuous measure rather than a boolean. A finger
+    resting near the threshold would otherwise flip state every frame and take
+    the whole gesture with it; callers can instead demand real clearance
+    before acting on a change.
     """
     wrist = pts[WRIST]
-    scale = np.linalg.norm(pts[MIDDLE_MCP] - wrist) or 1.0
+    scale = float(np.linalg.norm(pts[MIDDLE_MCP] - wrist)) or 1.0
 
     thumb_ref = pts[PINKY_MCP]
-    thumb = (np.linalg.norm(pts[THUMB_TIP] - thumb_ref)
-             > np.linalg.norm(pts[THUMB_IP] - thumb_ref) + 0.06 * scale)
-
-    out = [bool(thumb)]
+    out = [(float(np.linalg.norm(pts[THUMB_TIP] - thumb_ref))
+            - float(np.linalg.norm(pts[THUMB_IP] - thumb_ref))) / scale - 0.02]
     for tip, pip in zip(TIPS[1:], PIPS[1:]):
-        extended = (np.linalg.norm(pts[tip] - wrist)
-                    > np.linalg.norm(pts[pip] - wrist) + 0.04 * scale)
-        out.append(bool(extended))
-    return tuple(out)
+        out.append((float(np.linalg.norm(pts[tip] - wrist))
+                    - float(np.linalg.norm(pts[pip] - wrist))) / scale)
+    return np.array(out, dtype=np.float32)
+
+
+def _fingers_up(pts: np.ndarray) -> tuple:
+    """Boolean view of `_extensions`, for callers that just want up/down."""
+    return tuple(bool(v > config.FINGER_UP_MARGIN) for v in _extensions(pts))

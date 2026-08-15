@@ -34,6 +34,9 @@ class TrackingWorker:
 
         self._ts_ms = 0
         self._t0 = time.perf_counter()
+        self._cam_seq = -1
+        self._track_ms = 0.0
+        self.rate = 0.0
 
     # -- lifecycle ---------------------------------------------------------
 
@@ -82,18 +85,38 @@ class TrackingWorker:
         self._ts_ms = ms
         return ms
 
+    @property
+    def track_ms(self) -> float:
+        return self._track_ms
+
     def _run(self) -> None:
+        counted = 0
+        window_start = time.perf_counter()
         try:
             while self._running:
-                frame = self.camera.read()
-                if frame is None:
-                    time.sleep(0.003)
+                # Only ever track a frame the camera has actually replaced.
+                # Re-running inference on the same image costs ~20 ms and
+                # tells us nothing new.
+                got = self.camera.read_new(self._cam_seq)
+                if got is None:
+                    time.sleep(0.002)
                     continue
+                self._cam_seq, frame = got
 
+                started = time.perf_counter()
                 frame = self._prepare(frame)
                 small = cv2.resize(frame, (config.INFER_WIDTH, config.INFER_HEIGHT))
                 hands = self.hands.process(small, self._next_timestamp(),
                                            config.WIDTH, config.HEIGHT)
+                elapsed = (time.perf_counter() - started) * 1000.0
+                self._track_ms += (elapsed - self._track_ms) * 0.1
+
+                counted += 1
+                window = time.perf_counter() - window_start
+                if window >= 0.5:
+                    self.rate = counted / window
+                    counted = 0
+                    window_start += window
 
                 with self._lock:
                     self._result = (frame, hands)
