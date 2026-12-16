@@ -1,8 +1,10 @@
 # AR Virtual Painter
 
-Paint in mid-air with both hands. Real-time two-handed tracking, pressure-
-sensitive strokes, shape recognition, kaleidoscope symmetry and a neon AR
-overlay — all on CPU, no GPU required.
+A virtual drawing canvas that uses MediaPipe and OpenCV to track hand gestures and render brush strokes in real time. The drawing pipeline runs on the CPU and supports two hands, shape recognition and mirrored strokes.
+
+Follow the [gesture recognizer](core/gestures.py), [camera pipeline](core/pipeline.py) and [canvas](paint/canvas.py) to see how a hand movement becomes a stroke.
+
+## Run locally
 
 ```bash
 pip install -r requirements.txt
